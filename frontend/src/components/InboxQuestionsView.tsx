@@ -112,10 +112,10 @@ export function InboxQuestionsView() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">
-            Inbox &amp; Human-in-the-Loop Questions
+            Inbox &amp; Replies
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            All incoming email content is treated as untrusted plain text. Missing personal facts are queued for your answer—never invented.
+            Synced replies and questions awaiting your response.
           </p>
         </div>
 
@@ -175,7 +175,7 @@ export function InboxQuestionsView() {
       {tab === "threads" ? (
         threads.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500">
-            No synced recruiter replies yet. Connect Gmail and click <strong>Sync Gmail Now</strong> (or schedule <code className="font-mono">POST /api/inbox/sync</code> with <code className="font-mono">X-CRON-SECRET</code>).
+            No replies yet.
           </div>
         ) : (
           <div className="space-y-3">
@@ -271,7 +271,7 @@ export function InboxQuestionsView() {
         )
       ) : questions.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500">
-          No pending personal-fact questions right now.
+          No pending questions.
         </div>
       ) : (
         <div className="space-y-4">
@@ -340,7 +340,7 @@ export function InboxQuestionsView() {
                     onChange={(e) =>
                       setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
                     }
-                    placeholder="Write your reply here... Clicking 'Answer & Draft' will queue a reply draft to this sender for your final approval."
+                    placeholder="Write your reply..."
                     className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-xs leading-relaxed focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                   />
                   <div className="flex justify-end">

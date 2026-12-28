@@ -88,7 +88,7 @@ export function TemplatesView() {
       <div>
         <h2 className="text-lg font-semibold text-slate-900">Email Templates</h2>
         <p className="text-xs text-slate-500 mt-0.5">
-          Templates work cleanly with <strong>email-only contacts</strong>—no name, company, role, or notes required. Placeholders below are completely optional.
+          Edit your outreach, follow-up, and reply templates.
         </p>
       </div>
 

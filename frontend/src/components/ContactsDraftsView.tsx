@@ -372,7 +372,7 @@ export function ContactsDraftsView() {
               rows={3}
               value={pasted}
               onChange={(e) => setPasted(e.target.value)}
-              placeholder={"Paste one email per line (name, company, role & notes are optional):\nhr@company1.com\nrecruiter@company2.com\ntalent@company3.com"}
+              placeholder={"name@company.com"}
               className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono focus:border-indigo-500 focus:outline-none"
             />
             <div className="flex justify-end">

@@ -42,10 +42,10 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
             <Mail className="h-6 w-6" />
           </div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            AI Job Outreach Agent
+            ApplyFlow
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Privacy-first, approval-first outreach assistant for you and your friends.
+            Manage your job outreach, follow-ups, and replies.
           </p>
         </div>
 

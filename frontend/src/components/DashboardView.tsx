@@ -62,7 +62,7 @@ export function DashboardView() {
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Dashboard Overview</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Real-time pipeline metrics and immutable audit trail scoped to your account.
+            Outreach activity and recent logs.
           </p>
         </div>
         <button

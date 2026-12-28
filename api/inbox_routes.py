@@ -260,14 +260,23 @@ def _sync_user_inbox(user_id: str) -> dict[str, Any]:
                     )
 
                 if analysis["needs_user_input"] and analysis["question"]:
-                    conn.execute(
+                    existing_q = conn.execute(
                         """
-                        INSERT INTO outreach.user_questions
-                            (user_id, thread_id, category, question, status)
-                        VALUES (%s, %s, %s, %s, 'pending')
+                        SELECT 1 FROM outreach.user_questions
+                        WHERE user_id = %s AND thread_id = %s AND status = 'pending'
+                        LIMIT 1
                         """,
-                        (user_id, thread_id, analysis["question_category"] or "other", analysis["question"]),
-                    )
+                        (user_id, thread_id),
+                    ).fetchone()
+                    if not existing_q:
+                        conn.execute(
+                            """
+                            INSERT INTO outreach.user_questions
+                                (user_id, thread_id, category, question, status)
+                            VALUES (%s, %s, %s, %s, 'pending')
+                            """,
+                            (user_id, thread_id, analysis["question_category"] or "other", analysis["question"]),
+                        )
 
                 log_audit_event(
                     conn,

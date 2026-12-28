@@ -110,9 +110,9 @@ export default function App() {
           </div>
           <div>
             <div className="text-sm font-semibold text-white leading-tight">
-              Outreach Agent
+              ApplyFlow
             </div>
-            <div className="text-[10px] text-emerald-400">All 5 Phases Complete</div>
+            <div className="text-[10px] text-emerald-400">Connected</div>
           </div>
         </div>
 

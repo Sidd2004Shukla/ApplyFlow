@@ -115,8 +115,7 @@ export function ResumesView() {
       <div>
         <h2 className="text-lg font-semibold text-slate-900">Multi-Resume Library</h2>
         <p className="text-xs text-slate-500 mt-0.5">
-          Token-saving design: when choosing a resume for a contact, the AI only reads each resume&apos;s{" "}
-          <code className="font-mono">{"{category_tag, short_skill_summary}"}</code>—never the full PDF text.
+          Upload and manage your resume PDFs by category tag.
         </p>
       </div>
 
@@ -197,14 +196,14 @@ export function ResumesView() {
 
         <div>
           <label className="block text-xs font-medium text-slate-700 mb-1">
-            Short Skill Summary (3–4 concise bullet points for AI resume selection)
+            Skill Summary
           </label>
           <textarea
             rows={3}
             required
             value={summary}
             onChange={(e) => setSummary(e.target.value)}
-            placeholder={"- Python, FastAPI, PostgreSQL, REST APIs\n- React, TypeScript, Tailwind CSS\n- AWS, Docker, CI/CD pipelines"}
+            placeholder="Python, FastAPI, PostgreSQL, React, AWS"
             className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono focus:border-indigo-500 focus:outline-none"
           />
         </div>
