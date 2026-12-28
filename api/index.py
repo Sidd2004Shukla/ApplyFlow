@@ -94,7 +94,10 @@ def serve_spa_root() -> FileResponse:
     index_file = _STATIC_DIR / "index.html"
     if not index_file.exists():
         raise HTTPException(status_code=404, detail="Frontend build not found")
-    return FileResponse(str(index_file))
+    return FileResponse(
+        str(index_file),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
 
 
 @app.get("/{full_path:path}", include_in_schema=False)
@@ -107,4 +110,7 @@ def serve_spa_fallback(full_path: str) -> FileResponse:
     index_file = _STATIC_DIR / "index.html"
     if not index_file.exists():
         raise HTTPException(status_code=404, detail="Frontend build not found")
-    return FileResponse(str(index_file))
+    return FileResponse(
+        str(index_file),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
