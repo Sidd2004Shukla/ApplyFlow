@@ -181,6 +181,9 @@ export interface UserQuestionItem {
   status: string;
   created_at: string | null;
   thread_subject: string | null;
+  thread_classification?: string | null;
   contact_email: string | null;
   contact_name: string | null;
+  contact_company?: string | null;
+  latest_message_body?: string | null;
 }

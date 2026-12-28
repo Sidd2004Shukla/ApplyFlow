@@ -361,7 +361,7 @@ def list_threads(current_user: dict[str, Any] = Depends(get_current_user)) -> di
                 "contact_name": r[9],
                 "contact_email": r[10],
                 "contact_company": r[11],
-                "latest_message_preview": (r[12] or "").strip()[:400],
+                "latest_message_preview": (r[12] or "").strip(),
             }
             for r in rows
         ]
@@ -407,7 +407,15 @@ def list_questions(current_user: dict[str, Any] = Depends(get_current_user)) -> 
         rows = conn.execute(
             """
             SELECT q.id, q.thread_id, q.category, q.question, q.answer, q.status, q.created_at,
-                   t.subject AS thread_subject, c.email AS contact_email, c.name AS contact_name
+                   t.subject AS thread_subject, t.classification AS thread_classification,
+                   c.email AS contact_email, c.name AS contact_name, c.company AS contact_company,
+                   (
+                       SELECT m.body_text
+                       FROM outreach.messages m
+                       WHERE m.thread_id = q.thread_id AND m.user_id = q.user_id
+                       ORDER BY m.sent_at DESC NULLS LAST, m.created_at DESC
+                       LIMIT 1
+                   ) AS latest_body
             FROM outreach.user_questions q
             LEFT JOIN outreach.threads t ON t.id = q.thread_id
             LEFT JOIN outreach.contacts c ON c.id = t.contact_id
@@ -429,8 +437,11 @@ def list_questions(current_user: dict[str, Any] = Depends(get_current_user)) -> 
                 "status": r[5],
                 "created_at": r[6].isoformat() if r[6] else None,
                 "thread_subject": r[7],
-                "contact_email": r[8],
-                "contact_name": r[9],
+                "thread_classification": r[8],
+                "contact_email": r[9],
+                "contact_name": r[10],
+                "contact_company": r[11],
+                "latest_message_body": (r[12] or "").strip(),
             }
             for r in rows
         ]
