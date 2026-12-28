@@ -1,0 +1,16 @@
+name: Sync Gmail Inbox
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+jobs:
+  sync-inbox:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Gmail inbox sync
+        run: |
+          curl -sfS -X POST "https://ai-job-outreach-agent-woad.vercel.app/api/inbox/sync" \
+            -H "X-CRON-SECRET: ${{ secrets.CRON_SECRET }}" \
+            -H "Content-Type: application/json"

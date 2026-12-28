@@ -1,0 +1,29 @@
+# Secrets & Local Tool State
+.env
+.env.*
+!.env.example
+.vercel/
+.neon/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Vite
+node_modules/
+frontend/dist/
+api/static/
+*.tsbuildinfo
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.neon
+
+.vercel
+.env*

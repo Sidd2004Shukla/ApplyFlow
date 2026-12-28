@@ -1,0 +1,11 @@
+fastapi
+pydantic
+python-dotenv
+python-multipart
+httpx
+cryptography
+pyjwt
+passlib[bcrypt]
+psycopg[binary]
+google-genai
+openpyxl
