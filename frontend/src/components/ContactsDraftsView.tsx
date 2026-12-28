@@ -60,6 +60,7 @@ export function ContactsDraftsView() {
 
   const [pasted, setPasted] = useState("");
   const [preview, setPreview] = useState<ParsedContactPreview[] | null>(null);
+  const [selectedPreviewEmails, setSelectedPreviewEmails] = useState<string[]>([]);
   const [previewCounts, setPreviewCounts] = useState<{
     valid: number;
     duplicate: number;
@@ -104,6 +105,9 @@ export function ContactsDraftsView() {
       fd.append("pasted_text", pasted);
       const res = await api.parseContacts(fd);
       setPreview(res.items);
+      setSelectedPreviewEmails(
+        res.items.filter((i) => i.validation === "valid").map((i) => i.email)
+      );
       setPreviewCounts(res.counts);
     } catch (err) {
       setBanner({
@@ -124,6 +128,9 @@ export function ContactsDraftsView() {
       fd.append("file", file);
       const res = await api.parseContacts(fd);
       setPreview(res.items);
+      setSelectedPreviewEmails(
+        res.items.filter((i) => i.validation === "valid").map((i) => i.email)
+      );
       setPreviewCounts(res.counts);
     } catch (err) {
       setBanner({
@@ -137,13 +144,16 @@ export function ContactsDraftsView() {
 
   async function handleSavePreview() {
     if (!preview) return;
-    const valid = preview.filter((p) => p.validation === "valid");
-    if (valid.length === 0) return;
+    const chosen = preview.filter(
+      (p) => p.validation === "valid" && selectedPreviewEmails.includes(p.email)
+    );
+    if (chosen.length === 0) return;
     setBusy(true);
     setBanner(null);
     try {
-      const res = await api.bulkSaveContacts(valid);
+      const res = await api.bulkSaveContacts(chosen);
       setPreview(null);
+      setSelectedPreviewEmails([]);
       setPreviewCounts(null);
       setPasted("");
       await refreshAll(search);
@@ -405,6 +415,7 @@ export function ContactsDraftsView() {
                       type="button"
                       onClick={() => {
                         setPreview(null);
+                        setSelectedPreviewEmails([]);
                         setPreviewCounts(null);
                       }}
                       className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-600"
@@ -413,11 +424,11 @@ export function ContactsDraftsView() {
                     </button>
                     <button
                       type="button"
-                      disabled={busy || previewCounts.valid === 0}
+                      disabled={busy || selectedPreviewEmails.length === 0}
                       onClick={handleSavePreview}
                       className="rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 px-3 py-1 text-xs font-medium text-white"
                     >
-                      Save {previewCounts.valid} Valid Contact(s)
+                      Save {selectedPreviewEmails.length} Selected
                     </button>
                   </div>
                 </div>
@@ -425,6 +436,26 @@ export function ContactsDraftsView() {
                   <table className="w-full text-left text-[11px]">
                     <thead className="bg-slate-100 sticky top-0">
                       <tr>
+                        <th className="px-2.5 py-1.5 w-8">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all valid contacts"
+                            checked={
+                              previewCounts.valid > 0 &&
+                              selectedPreviewEmails.length === previewCounts.valid
+                            }
+                            onChange={(e) =>
+                              setSelectedPreviewEmails(
+                                e.target.checked
+                                  ? preview
+                                      .filter((i) => i.validation === "valid")
+                                      .map((i) => i.email)
+                                  : []
+                              )
+                            }
+                            className="accent-indigo-600"
+                          />
+                        </th>
                         <th className="px-2.5 py-1.5">Email</th>
                         <th className="px-2.5 py-1.5">Name</th>
                         <th className="px-2.5 py-1.5">Company</th>
@@ -435,6 +466,21 @@ export function ContactsDraftsView() {
                     <tbody className="divide-y divide-slate-100">
                       {preview.map((p, i) => (
                         <tr key={i}>
+                          <td className="px-2.5 py-1">
+                            <input
+                              type="checkbox"
+                              disabled={p.validation !== "valid"}
+                              checked={selectedPreviewEmails.includes(p.email)}
+                              onChange={(e) =>
+                                setSelectedPreviewEmails((prev) =>
+                                  e.target.checked
+                                    ? [...prev, p.email]
+                                    : prev.filter((em) => em !== p.email)
+                                )
+                              }
+                              className="accent-indigo-600"
+                            />
+                          </td>
                           <td className="px-2.5 py-1 font-mono">{p.email || "—"}</td>
                           <td className="px-2.5 py-1">{p.name || "—"}</td>
                           <td className="px-2.5 py-1">{p.company || "—"}</td>
@@ -494,7 +540,28 @@ export function ContactsDraftsView() {
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                   <tr>
-                    <th className="px-3 py-2.5 w-8"></th>
+                    <th className="px-3 py-2.5 w-8">
+                      {(() => {
+                        const selectable = contacts.filter((c) => !c.opted_out);
+                        const allSelected =
+                          selectable.length > 0 &&
+                          selectable.every((c) => selectedIds.includes(c.id));
+                        return (
+                          <input
+                            type="checkbox"
+                            aria-label="Select all contacts"
+                            disabled={selectable.length === 0}
+                            checked={allSelected}
+                            onChange={(e) =>
+                              setSelectedIds(
+                                e.target.checked ? selectable.map((c) => c.id) : []
+                              )
+                            }
+                            className="accent-indigo-600"
+                          />
+                        );
+                      })()}
+                    </th>
                     <th className="px-3 py-2.5">Contact</th>
                     <th className="px-3 py-2.5">Company / Role</th>
                     <th className="px-3 py-2.5">Resume Tag</th>
