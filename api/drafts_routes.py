@@ -168,42 +168,49 @@ def generate_drafts(
     created = 0
     skipped = 0
 
-    for c in contact_rows:
-        contact_id = str(c[0])
-        if c[8]:  # opted_out
-            skipped += 1
-            continue
+    with get_conn() as conn:
+        for c in contact_rows:
+            contact_id = str(c[0])
+            if c[8]:  # opted_out
+                skipped += 1
+                continue
 
-        contact = {
-            "email": c[1],
-            "name": c[2],
-            "company": c[3],
-            "role": c[4],
-            "custom_hook": c[5],
-            "notes": c[6],
-        }
+            contact = {
+                "email": c[1],
+                "name": c[2],
+                "company": c[3],
+                "role": c[4],
+                "custom_hook": c[5],
+                "notes": c[6],
+            }
 
-        chosen_tag = c[7]
-        model_used = "manual-tag"
-        if not chosen_tag and resumes:
-            chosen_tag, model_used = select_resume_tag(
-                user_id=current_user["id"],
-                role=contact["role"] or "",
-                company=contact["company"] or "",
-                notes=f"{contact['custom_hook'] or ''} {contact['notes'] or ''}",
-                resumes=resumes,
+            chosen_tag = c[7]
+            model_used = "manual-tag"
+            has_context = bool((contact["role"] or "").strip() or (contact["notes"] or "").strip() or (contact["custom_hook"] or "").strip())
+
+            if not chosen_tag and resumes:
+                if len(resumes) == 1 or not has_context:
+                    default_r = next((r for r in resumes if r["is_default"]), resumes[0])
+                    chosen_tag = default_r["category_tag"]
+                    model_used = "default-resume"
+                else:
+                    chosen_tag, model_used = select_resume_tag(
+                        user_id=current_user["id"],
+                        role=contact["role"] or "",
+                        company=contact["company"] or "",
+                        notes=f"{contact['custom_hook'] or ''} {contact['notes'] or ''}",
+                        resumes=resumes,
+                    )
+
+            matched_resume = next(
+                (r for r in resumes if r["category_tag"] == chosen_tag),
+                resumes[0] if resumes else None,
             )
 
-        matched_resume = next(
-            (r for r in resumes if r["category_tag"] == chosen_tag),
-            resumes[0] if resumes else None,
-        )
+            subject, body = render_grounded_template(subject_tpl, body_tpl, contact)
+            idem_raw = f"{current_user['id']}:{contact_id}:{payload.draft_type}:{hashlib.sha256(body.encode()).hexdigest()[:12]}"
+            idempotency_key = hashlib.sha256(idem_raw.encode()).hexdigest()
 
-        subject, body = render_grounded_template(subject_tpl, body_tpl, contact)
-        idem_raw = f"{current_user['id']}:{contact_id}:{payload.draft_type}:{hashlib.sha256(body.encode()).hexdigest()[:12]}"
-        idempotency_key = hashlib.sha256(idem_raw.encode()).hexdigest()
-
-        with get_conn() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO outreach.drafts

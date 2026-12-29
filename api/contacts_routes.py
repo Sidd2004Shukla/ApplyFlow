@@ -217,37 +217,52 @@ def bulk_save_contacts(
     payload: BulkSaveContactsRequest,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, int]:
-    saved = 0
+    rows_to_insert = []
     skipped = 0
 
-    with get_conn() as conn:
-        for c in payload.contacts:
-            email = _norm_email(c.email)
-            if not _EMAIL_RE.match(email):
-                skipped += 1
-                continue
-            cur = conn.execute(
-                """
-                INSERT INTO outreach.contacts
-                    (user_id, email, name, company, role, source, custom_hook, notes)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (user_id, email) DO NOTHING
-                """,
-                (
-                    current_user["id"],
-                    email,
-                    _clean_opt(c.name),
-                    _clean_opt(c.company),
-                    _clean_opt(c.role),
-                    _clean_opt(c.source),
-                    _clean_opt(c.custom_hook),
-                    _clean_opt(c.notes),
-                ),
+    for c in payload.contacts:
+        email = _norm_email(c.email)
+        if not _EMAIL_RE.match(email):
+            skipped += 1
+            continue
+        rows_to_insert.append(
+            (
+                current_user["id"],
+                email,
+                _clean_opt(c.name),
+                _clean_opt(c.company),
+                _clean_opt(c.role),
+                _clean_opt(c.source),
+                _clean_opt(c.custom_hook),
+                _clean_opt(c.notes),
             )
-            if cur.rowcount > 0:
-                saved += 1
-            else:
-                skipped += 1
+        )
+
+    saved = 0
+    with get_conn() as conn:
+        if rows_to_insert:
+            before_count = conn.execute(
+                "SELECT COUNT(*) FROM outreach.contacts WHERE user_id = %s",
+                (current_user["id"],),
+            ).fetchone()[0]
+
+            with conn.cursor() as cur:
+                cur.executemany(
+                    """
+                    INSERT INTO outreach.contacts
+                        (user_id, email, name, company, role, source, custom_hook, notes)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (user_id, email) DO NOTHING
+                    """,
+                    rows_to_insert,
+                )
+
+            after_count = conn.execute(
+                "SELECT COUNT(*) FROM outreach.contacts WHERE user_id = %s",
+                (current_user["id"],),
+            ).fetchone()[0]
+            saved = int(after_count) - int(before_count)
+            skipped += len(rows_to_insert) - saved
 
         log_audit_event(
             conn,

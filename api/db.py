@@ -15,7 +15,7 @@ def get_conn() -> Iterator[psycopg.Connection]:
     settings = get_settings()
     if not settings.database_url:
         raise RuntimeError("Missing DATABASE_URL environment variable")
-    conn = psycopg.connect(settings.database_url, prepare_threshold=None)
+    conn = psycopg.connect(settings.database_url, prepare_threshold=None, connect_timeout=10)
     try:
         with conn.transaction():
             yield conn
