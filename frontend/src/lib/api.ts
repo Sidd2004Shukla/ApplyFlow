@@ -253,6 +253,15 @@ export const api = {
       method: "POST",
     });
   },
+  queueBulkDrafts(draft_ids: string[]) {
+    return request<{ queued: number; skipped: number; last_scheduled_for?: string | null }>(
+      "/outreach/queue-bulk",
+      {
+        method: "POST",
+        body: JSON.stringify({ draft_ids }),
+      }
+    );
+  },
   cancelQueuedDraft(draftId: string) {
     return request<{ status: string }>(`/outreach/${draftId}/cancel`, {
       method: "POST",

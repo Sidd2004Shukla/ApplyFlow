@@ -73,7 +73,7 @@ def call_ai(
             if json_mode:
                 payload["response_format"] = {"type": "json_object"}
 
-            with httpx.Client(timeout=25.0) as client:
+            with httpx.Client(timeout=10.0) as client:
                 resp = client.post(
                     f"{openrouter_base}/chat/completions",
                     headers={
@@ -94,7 +94,10 @@ def call_ai(
 
     if gemini_key:
         try:
-            client = genai.Client(api_key=gemini_key)
+            client = genai.Client(
+                api_key=gemini_key,
+                http_options=types.HttpOptions(timeout=10000),
+            )
             cfg = types.GenerateContentConfig(
                 system_instruction=system_prompt,
                 temperature=0.1,

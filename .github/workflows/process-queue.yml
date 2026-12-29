@@ -2,7 +2,8 @@ name: Process Drip-Send Queue
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    # Every 15 minutes during 9:00 AM - 5:00 PM IST (03:30 - 11:30 UTC)
+    - cron: "*/15 3-11 * * *"
   workflow_dispatch:
 
 jobs:
@@ -11,6 +12,6 @@ jobs:
     steps:
       - name: Trigger drip-send queue processor
         run: |
-          curl -sfS -X POST "https://ai-job-outreach-agent-woad.vercel.app/api/outreach/process-queue" \
+          curl -sfS --max-time 55 -X POST "https://ai-job-outreach-agent-woad.vercel.app/api/outreach/process-queue" \
             -H "X-CRON-SECRET: ${{ secrets.CRON_SECRET }}" \
             -H "Content-Type: application/json"

@@ -57,6 +57,7 @@ export function ContactsDraftsView() {
   const [resumes, setResumes] = useState<ResumeItem[]>([]);
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedDraftIds, setSelectedDraftIds] = useState<string[]>([]);
 
   const [pasted, setPasted] = useState("");
   const [preview, setPreview] = useState<ParsedContactPreview[] | null>(null);
@@ -272,6 +273,33 @@ export function ContactsDraftsView() {
       setBanner({
         type: "err",
         text: err instanceof Error ? err.message : "Failed to cancel queued email",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBulkQueueDrafts(ids: string[]) {
+    if (ids.length === 0) return;
+    setBusy(true);
+    setBanner(null);
+    try {
+      const res = await api.queueBulkDrafts(ids);
+      setSelectedDraftIds([]);
+      await refreshAll(search);
+      setTab("queued");
+      setBanner({
+        type: "ok",
+        text: `Queued ${res.queued} email(s) between 9:00 AM–5:00 PM IST${
+          res.last_scheduled_for
+            ? ` (last slot: ${formatScheduledIst(res.last_scheduled_for)})`
+            : ""
+        }.`,
+      });
+    } catch (err) {
+      setBanner({
+        type: "err",
+        text: err instanceof Error ? err.message : "Failed to queue drafts",
       });
     } finally {
       setBusy(false);
@@ -660,11 +688,46 @@ export function ContactsDraftsView() {
       ) : (
         /* Approval Queue & Scheduled Drip Queue */
         <div className="space-y-4">
+          {tab === "drafts" && (() => {
+            const pendingDrafts = visibleDrafts.filter((d) => d.status === "pending_approval");
+            if (pendingDrafts.length === 0) return null;
+            const allPendingSelected = pendingDrafts.every((d) =>
+              selectedDraftIds.includes(d.id)
+            );
+            return (
+              <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allPendingSelected}
+                    onChange={(e) =>
+                      setSelectedDraftIds(
+                        e.target.checked ? pendingDrafts.map((d) => d.id) : []
+                      )
+                    }
+                    className="accent-indigo-600"
+                  />
+                  Select all ({pendingDrafts.length})
+                </label>
+
+                <button
+                  type="button"
+                  disabled={busy || selectedDraftIds.length === 0}
+                  onClick={() => handleBulkQueueDrafts(selectedDraftIds)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 px-3.5 py-1.5 text-xs font-medium text-white"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  Send Selected to Queue ({selectedDraftIds.length})
+                </button>
+              </div>
+            );
+          })()}
+
           {visibleDrafts.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500">
               {tab === "queued"
-                ? "No scheduled emails right now. Approve a draft to queue it with natural pacing."
-                : "No drafts in the queue yet. Select contacts and click Generate Drafts."}
+                ? "No scheduled emails. Select drafts to queue between 9:00 AM–5:00 PM IST."
+                : "No drafts yet. Select contacts and click Generate Drafts."}
             </div>
           ) : (
             visibleDrafts.map((d) => {
@@ -675,7 +738,22 @@ export function ContactsDraftsView() {
                   className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
+                    <div className="flex items-start gap-2.5">
+                      {d.status === "pending_approval" && (
+                        <input
+                          type="checkbox"
+                          checked={selectedDraftIds.includes(d.id)}
+                          onChange={(e) =>
+                            setSelectedDraftIds((prev) =>
+                              e.target.checked
+                                ? [...prev, d.id]
+                                : prev.filter((id) => id !== d.id)
+                            )
+                          }
+                          className="accent-indigo-600 mt-1"
+                        />
+                      )}
+                      <div>
                       <div className="text-sm font-semibold text-slate-900">
                         To: {d.contact_name ? `${d.contact_name} ` : ""}
                         <span className="font-mono text-xs text-slate-500">
@@ -703,6 +781,7 @@ export function ContactsDraftsView() {
                             via {d.model_used}
                           </span>
                         )}
+                      </div>
                       </div>
                     </div>
 

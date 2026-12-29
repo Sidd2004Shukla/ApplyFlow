@@ -155,18 +155,21 @@ def _sync_user_inbox(user_id: str) -> dict[str, Any]:
 
     processed = 0
     latest_history_id: Optional[str] = None
+    max_per_run = 5
 
-    with httpx.Client(timeout=20.0) as client:
+    with httpx.Client(timeout=10.0) as client:
         list_resp = client.get(
             "https://gmail.googleapis.com/gmail/v1/users/me/messages",
             headers={"Authorization": f"Bearer {access_token}"},
-            params={"q": "in:inbox newer_than:14d", "maxResults": 20},
+            params={"q": "in:inbox newer_than:1d", "maxResults": 10},
         )
         if list_resp.status_code != 200:
             raise RuntimeError(f"Gmail list failed (HTTP {list_resp.status_code})")
 
         messages_meta = list_resp.json().get("messages", []) or []
         for meta in messages_meta:
+            if processed >= max_per_run:
+                break
             msg_id = meta.get("id")
             if not msg_id:
                 continue
@@ -286,6 +289,18 @@ def _sync_user_inbox(user_id: str) -> dict[str, Any]:
                     thread_id,
                     model_used=model_used,
                     metadata={"classification": analysis["classification"]},
+                )
+                # Save sync cursor after each processed message so partial progress is never lost
+                conn.execute(
+                    """
+                    UPDATE outreach.sync_state
+                    SET gmail_history_id = COALESCE(%s, gmail_history_id),
+                        last_synced_at = NOW(),
+                        last_status = 'ok',
+                        last_error = NULL
+                    WHERE user_id = %s
+                    """,
+                    (latest_history_id, user_id),
                 )
             processed += 1
 

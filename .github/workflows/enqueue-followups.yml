@@ -1,0 +1,17 @@
+name: Enqueue Due Follow-Ups
+
+on:
+  schedule:
+    # Once daily at 9:30 AM IST (04:00 UTC)
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+jobs:
+  enqueue-followups:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Queue due follow-up emails into 9 AM - 5 PM IST window
+        run: |
+          curl -sfS --max-time 55 -X POST "https://ai-job-outreach-agent-woad.vercel.app/api/outreach/enqueue-followups" \
+            -H "X-CRON-SECRET: ${{ secrets.CRON_SECRET }}" \
+            -H "Content-Type: application/json"
