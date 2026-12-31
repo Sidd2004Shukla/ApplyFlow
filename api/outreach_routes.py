@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import os
 import random
+import time as time_mod
 from datetime import datetime, time, timedelta, timezone
 from typing import Any, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -170,30 +171,44 @@ def enqueue_draft_for_user(
     return {"status": "queued", "scheduled_for": scheduled_for.isoformat()}
 
 
+def _get_same_day_window(tz: Any) -> tuple[datetime, datetime]:
+    """Return (window_start, window_end) in user tz for spreading all queued emails in ONE day."""
+    now_local = datetime.now(timezone.utc).astimezone(tz)
+    today_open = datetime.combine(now_local.date(), WINDOW_START, tzinfo=tz)
+    today_close = datetime.combine(now_local.date(), WINDOW_END, tzinfo=tz)
+
+    # If at least 10 minutes remain inside today's 9 AM - 5 PM window, schedule for today
+    if now_local + timedelta(minutes=10) < today_close:
+        return (max(now_local + timedelta(minutes=1), today_open), today_close)
+
+    # Otherwise schedule evenly across tomorrow's full 9 AM - 5 PM window
+    next_day = now_local.date() + timedelta(days=1)
+    return (
+        datetime.combine(next_day, WINDOW_START, tzinfo=tz),
+        datetime.combine(next_day, WINDOW_END, tzinfo=tz),
+    )
+
+
 @router.post("/queue-bulk")
 def queue_selected_drafts(
     payload: BulkQueueRequest,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
-    Approve & schedule multiple selected drafts into the 9 AM - 5 PM IST drip-send queue at once.
+    Approve & schedule ALL selected drafts evenly inside ONE day's 9:00 AM - 5:00 PM IST window.
     Batched in memory + executemany so queueing 284+ drafts completes in <1 second.
     """
     uid = current_user["id"]
 
     with get_conn() as conn:
         user_row = conn.execute(
-            "SELECT daily_send_cap, pacing_delay_minutes, timezone FROM outreach.users WHERE id = %s",
+            "SELECT timezone FROM outreach.users WHERE id = %s",
             (uid,),
         ).fetchone()
         if not user_row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
-        daily_cap = int(user_row[0] or 20)
-        pacing_min = int(user_row[1] or 15)
-        tz_name = user_row[2] or "Asia/Kolkata"
-        tz = _get_tz(tz_name)
-        pacing = timedelta(minutes=max(1, pacing_min))
+        tz = _get_tz(user_row[0] or "Asia/Kolkata")
 
         eligible_rows = conn.execute(
             """
@@ -210,64 +225,23 @@ def queue_selected_drafts(
         if not eligible_rows:
             return {"queued": 0, "skipped": len(payload.draft_ids), "last_scheduled_for": None}
 
-        # Existing counts per calendar day in user timezone + latest scheduled/sent slot
-        latest_row = conn.execute(
-            """
-            SELECT GREATEST(
-                (SELECT MAX(scheduled_for) FROM outreach.drafts WHERE user_id = %s AND status = 'queued'),
-                (SELECT MAX(sent_at) FROM outreach.drafts WHERE user_id = %s AND status IN ('sent', 'dry_run_sent') AND sent_at >= NOW() - INTERVAL '2 days')
-            )
-            """,
-            (uid, uid),
-        ).fetchone()
-        cursor_utc: Optional[datetime] = latest_row[0] if latest_row else None
-        if cursor_utc and cursor_utc.tzinfo is None:
-            cursor_utc = cursor_utc.replace(tzinfo=timezone.utc)
+        win_start_local, win_end_local = _get_same_day_window(tz)
+        total_seconds = max(60.0, (win_end_local - win_start_local).total_seconds())
+        count = len(eligible_rows)
+        step_seconds = total_seconds / count
 
-        existing_dates = conn.execute(
-            """
-            SELECT scheduled_for AS ts FROM outreach.drafts
-            WHERE user_id = %s AND status = 'queued' AND scheduled_for >= NOW() - INTERVAL '1 day'
-            UNION ALL
-            SELECT sent_at AS ts FROM outreach.drafts
-            WHERE user_id = %s AND status IN ('sent', 'dry_run_sent') AND sent_at >= NOW() - INTERVAL '2 days'
-            """,
-            (uid, uid),
-        ).fetchall()
-
-        day_counts: dict[Any, int] = {}
-        for (ts,) in existing_dates:
-            if ts is None:
-                continue
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
-            d_key = ts.astimezone(tz).date()
-            day_counts[d_key] = day_counts.get(d_key, 0) + 1
-
-        now_utc = datetime.now(timezone.utc)
         draft_updates = []
         approval_inserts = []
         contact_updates = []
         last_slot_utc: Optional[datetime] = None
 
-        for d_id, c_id in eligible_rows:
-            jitter = timedelta(minutes=random.uniform(2.0, 5.0))
-            candidate_utc = now_utc
-            if cursor_utc and cursor_utc + pacing > now_utc:
-                candidate_utc = cursor_utc + pacing
-            candidate_local = _clamp_to_send_window((candidate_utc + jitter).astimezone(tz), tz, jitter)
-
-            while day_counts.get(candidate_local.date(), 0) >= daily_cap:
-                next_day = candidate_local.date() + timedelta(days=1)
-                candidate_local = datetime.combine(next_day, WINDOW_START, tzinfo=tz) + jitter
-
-            slot_utc = candidate_local.astimezone(timezone.utc)
-            day_counts[candidate_local.date()] = day_counts.get(candidate_local.date(), 0) + 1
-            cursor_utc = slot_utc
+        for idx, (d_id, c_id) in enumerate(eligible_rows):
+            slot_local = win_start_local + timedelta(seconds=step_seconds * idx)
+            slot_utc = slot_local.astimezone(timezone.utc)
             last_slot_utc = slot_utc
 
             draft_updates.append((slot_utc, str(d_id), uid))
-            approval_inserts.append((uid, str(d_id), "approved", "bulk-queued"))
+            approval_inserts.append((uid, str(d_id), "approved", "bulk-queued-same-day"))
             contact_updates.append((str(c_id), uid))
 
         with conn.cursor() as cur:
@@ -299,7 +273,7 @@ def queue_selected_drafts(
             uid,
             "drafts_queued_bulk",
             "draft",
-            metadata={"queued": len(draft_updates)},
+            metadata={"queued": len(draft_updates), "mode": "same_day"},
         )
 
     skipped = len(payload.draft_ids) - len(draft_updates)
@@ -433,11 +407,15 @@ def process_drip_queue(
 ) -> dict[str, int]:
     """
     Stateless cron endpoint secured by X-CRON-SECRET.
-    Sends AT MOST 1 due queued email per user per run, strictly inside 9:00 AM - 5:00 PM local time.
+    Processes up to 25 due queued emails per run (40s wall-clock safety budget)
+    inside the 9:00 AM - 5:00 PM local sending window so large same-day batches complete on time.
     """
     expected = os.getenv("CRON_SECRET", "")
     if not expected or not x_cron_secret or not hmac.compare_digest(x_cron_secret, expected):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid cron secret")
+
+    run_deadline = time_mod.monotonic() + 40.0
+    max_per_run = 25
 
     with get_conn() as conn:
         due_users = conn.execute(
@@ -454,41 +432,28 @@ def process_drip_queue(
     errors = 0
 
     for (user_id_raw,) in due_users:
+        if time_mod.monotonic() >= run_deadline or processed >= max_per_run:
+            break
         uid = str(user_id_raw)
-        processed += 1
 
         with get_conn() as conn:
             u_row = conn.execute(
-                "SELECT global_pause, dry_run_mode, daily_send_cap, timezone FROM outreach.users WHERE id = %s",
+                "SELECT global_pause, dry_run_mode, timezone FROM outreach.users WHERE id = %s",
                 (uid,),
             ).fetchone()
             if not u_row or bool(u_row[0]):  # global_pause ON
                 skipped += 1
                 continue
             dry_run_mode = bool(u_row[1])
-            daily_cap = int(u_row[2] or 20)
-            tz = _get_tz(u_row[3] or "Asia/Kolkata")
+            tz = _get_tz(u_row[2] or "Asia/Kolkata")
 
-            # Enforce 9:00 AM - 5:00 PM sending window
             now_local = datetime.now(timezone.utc).astimezone(tz)
             if not dry_run_mode and not (WINDOW_START <= now_local.time() < WINDOW_END):
                 skipped += 1
                 continue
 
-            sent_today = conn.execute(
-                """
-                SELECT COUNT(*) FROM outreach.drafts
-                WHERE user_id = %s
-                  AND status IN ('sent', 'dry_run_sent')
-                  AND sent_at >= DATE_TRUNC('day', NOW())
-                """,
-                (uid,),
-            ).fetchone()[0]
-            if int(sent_today) >= daily_cap:
-                skipped += 1
-                continue
-
-            d_row = conn.execute(
+            remaining_budget = max(1, max_per_run - processed)
+            due_rows = conn.execute(
                 """
                 SELECT d.id, d.contact_id, d.recipient_email, d.subject, d.body_text,
                        d.resume_id, d.resume_version, c.opted_out, t.gmail_thread_id
@@ -499,106 +464,123 @@ def process_drip_queue(
                   AND d.status = 'queued'
                   AND d.scheduled_for <= NOW()
                 ORDER BY d.scheduled_for ASC
-                LIMIT 1
+                LIMIT %s
                 """,
-                (uid,),
-            ).fetchone()
-            if not d_row:
+                (uid, remaining_budget),
+            ).fetchall()
+
+            if not due_rows:
                 skipped += 1
                 continue
 
+            # Cache resume PDFs per user within this run to avoid re-fetching identical BYTEA blobs
+            resume_cache: dict[str, tuple[str, bytes]] = {}
+            needed_resume_ids = list({str(r[5]) for r in due_rows if r[5]})
+            if needed_resume_ids:
+                for rid, fname, blob in conn.execute(
+                    """
+                    SELECT r.id, r.original_filename, f.content
+                    FROM outreach.resumes r
+                    JOIN outreach.resume_files f ON f.resume_id = r.id
+                    WHERE r.user_id = %s AND r.id = ANY(%s::uuid[])
+                    """,
+                    (uid, needed_resume_ids),
+                ).fetchall():
+                    resume_cache[str(rid)] = (fname, bytes(blob))
+
+        access_token = None
+        if not dry_run_mode:
+            try:
+                access_token = get_valid_access_token(uid)
+            except GmailTokenExpiredError as exc:
+                errors += 1
+                continue
+
+        for d_row in due_rows:
+            if time_mod.monotonic() >= run_deadline:
+                break
+            processed += 1
             draft_id = str(d_row[0])
             contact_id, to_email, subject, body_text, resume_id, resume_ver, opted_out, g_thread_id = d_row[1:]
 
             if opted_out:
-                conn.execute(
-                    "UPDATE outreach.drafts SET status = 'rejected', send_error = 'Contact opted out' WHERE id = %s AND user_id = %s",
-                    (draft_id, uid),
-                )
-                log_audit_event(conn, uid, "queued_email_suppressed_opt_out", "draft", draft_id)
+                with get_conn() as conn:
+                    conn.execute(
+                        "UPDATE outreach.drafts SET status = 'rejected', send_error = 'Contact opted out' WHERE id = %s AND user_id = %s",
+                        (draft_id, uid),
+                    )
+                    log_audit_event(conn, uid, "queued_email_suppressed_opt_out", "draft", draft_id)
                 skipped += 1
                 continue
 
-            attachment = None
-            if resume_id:
-                r_row = conn.execute(
-                    """
-                    SELECT r.original_filename, f.content
-                    FROM outreach.resumes r
-                    JOIN outreach.resume_files f ON f.resume_id = r.id
-                    WHERE r.id = %s AND r.user_id = %s
-                    """,
-                    (resume_id, uid),
-                ).fetchone()
-                if r_row:
-                    attachment = (r_row[0], bytes(r_row[1]))
+            attachment = resume_cache.get(str(resume_id)) if resume_id else None
 
-        if dry_run_mode:
-            with get_conn() as conn:
-                conn.execute(
-                    "UPDATE outreach.drafts SET status = 'dry_run_sent', sent_at = NOW(), send_error = NULL WHERE id = %s AND user_id = %s",
-                    (draft_id, uid),
-                )
-                conn.execute(
-                    """
-                    UPDATE outreach.contacts
-                    SET status = 'sent', last_contacted_at = NOW(), next_follow_up_at = NOW() + INTERVAL '5 days'
-                    WHERE id = %s AND user_id = %s
-                    """,
-                    (contact_id, uid),
-                )
-                log_audit_event(conn, uid, "email_dry_run_sent", "draft", draft_id, metadata={"to": to_email, "source": "cron_queue"})
-            sent += 1
-            continue
+            if dry_run_mode:
+                with get_conn() as conn:
+                    conn.execute(
+                        "UPDATE outreach.drafts SET status = 'dry_run_sent', sent_at = NOW(), send_error = NULL WHERE id = %s AND user_id = %s",
+                        (draft_id, uid),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE outreach.contacts
+                        SET status = 'sent', last_contacted_at = NOW(), next_follow_up_at = NOW() + INTERVAL '5 days'
+                        WHERE id = %s AND user_id = %s
+                        """,
+                        (contact_id, uid),
+                    )
+                    log_audit_event(conn, uid, "email_dry_run_sent", "draft", draft_id, metadata={"to": to_email, "source": "cron_queue"})
+                sent += 1
+                continue
 
-        try:
-            access_token = get_valid_access_token(uid)
-            result = send_one_to_one_email(
-                access_token=access_token,
-                to_email=to_email,
-                subject=subject,
-                body_text=body_text,
-                attachment=attachment,
-                gmail_thread_id=g_thread_id,
-            )
-            with get_conn() as conn:
-                conn.execute(
-                    """
-                    UPDATE outreach.drafts
-                    SET status = 'sent',
-                        gmail_message_id = %s,
-                        gmail_thread_id = %s,
-                        sent_at = NOW(),
-                        send_error = NULL
-                    WHERE id = %s AND user_id = %s
-                    """,
-                    (result.get("id"), result.get("threadId"), draft_id, uid),
+            try:
+                result = send_one_to_one_email(
+                    access_token=access_token,
+                    to_email=to_email,
+                    subject=subject,
+                    body_text=body_text,
+                    attachment=attachment,
+                    gmail_thread_id=g_thread_id,
                 )
-                conn.execute(
-                    """
-                    UPDATE outreach.contacts
-                    SET status = 'sent', last_contacted_at = NOW(), next_follow_up_at = NOW() + INTERVAL '5 days'
-                    WHERE id = %s AND user_id = %s
-                    """,
-                    (contact_id, uid),
-                )
-                log_audit_event(
-                    conn,
-                    uid,
-                    "email_sent",
-                    "draft",
-                    draft_id,
-                    metadata={"to": to_email, "gmail_message_id": result.get("id"), "resume_version": resume_ver, "source": "cron_queue"},
-                )
-            sent += 1
-        except (GmailTokenExpiredError, Exception) as exc:
-            err_msg = str(exc)[:500]
-            with get_conn() as conn:
-                conn.execute(
-                    "UPDATE outreach.drafts SET status = 'error', send_error = %s WHERE id = %s AND user_id = %s",
-                    (err_msg, draft_id, uid),
-                )
-                log_audit_event(conn, uid, "email_send_failed", "draft", draft_id, metadata={"error": err_msg, "source": "cron_queue"})
-            errors += 1
+                with get_conn() as conn:
+                    conn.execute(
+                        """
+                        UPDATE outreach.drafts
+                        SET status = 'sent',
+                            gmail_message_id = %s,
+                            gmail_thread_id = %s,
+                            sent_at = NOW(),
+                            send_error = NULL
+                        WHERE id = %s AND user_id = %s
+                        """,
+                        (result.get("id"), result.get("threadId"), draft_id, uid),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE outreach.contacts
+                        SET status = 'sent', last_contacted_at = NOW(), next_follow_up_at = NOW() + INTERVAL '5 days'
+                        WHERE id = %s AND user_id = %s
+                        """,
+                        (contact_id, uid),
+                    )
+                    log_audit_event(
+                        conn,
+                        uid,
+                        "email_sent",
+                        "draft",
+                        draft_id,
+                        metadata={"to": to_email, "gmail_message_id": result.get("id"), "resume_version": resume_ver, "source": "cron_queue"},
+                    )
+                sent += 1
+                time_mod.sleep(0.25)
+            except (GmailTokenExpiredError, Exception) as exc:
+                err_msg = str(exc)[:500]
+                with get_conn() as conn:
+                    conn.execute(
+                        "UPDATE outreach.drafts SET status = 'error', send_error = %s WHERE id = %s AND user_id = %s",
+                        (err_msg, draft_id, uid),
+                    )
+                    log_audit_event(conn, uid, "email_send_failed", "draft", draft_id, metadata={"error": err_msg, "source": "cron_queue"})
+                errors += 1
 
     return {"processed": processed, "sent": sent, "skipped": skipped, "errors": errors}

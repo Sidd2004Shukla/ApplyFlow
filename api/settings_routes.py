@@ -14,7 +14,7 @@ ALLOWED_AUTO_ACK_CATEGORIES = frozenset({"out_of_office", "resume_requested"})
 
 class UpdateSettingsRequest(BaseModel):
     full_name: Optional[str] = Field(default=None, max_length=120)
-    daily_send_cap: Optional[int] = Field(default=None, ge=1, le=200)
+    daily_send_cap: Optional[int] = Field(default=None, ge=1, le=500)
     pacing_delay_seconds: Optional[int] = Field(default=None, ge=10, le=600)
     global_pause: Optional[bool] = None
     dry_run_mode: Optional[bool] = None
