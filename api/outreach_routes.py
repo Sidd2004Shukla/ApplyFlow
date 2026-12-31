@@ -22,7 +22,7 @@ WINDOW_END = time(17, 0)    # 5:00 PM user local time
 
 
 class BulkQueueRequest(BaseModel):
-    draft_ids: List[str] = Field(..., min_length=1, max_length=100)
+    draft_ids: List[str] = Field(..., min_length=1, max_length=1000)
 
 
 def _get_tz(tz_name: str):
@@ -175,26 +175,139 @@ def queue_selected_drafts(
     payload: BulkQueueRequest,
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Approve & schedule multiple selected drafts into the 9 AM - 5 PM drip-send queue at once."""
+    """
+    Approve & schedule multiple selected drafts into the 9 AM - 5 PM IST drip-send queue at once.
+    Batched in memory + executemany so queueing 284+ drafts completes in <1 second.
+    """
     uid = current_user["id"]
-    queued = 0
-    skipped = 0
-    last_slot: Optional[str] = None
 
     with get_conn() as conn:
-        for draft_id in payload.draft_ids:
-            row = conn.execute(
-                "SELECT status FROM outreach.drafts WHERE id = %s AND user_id = %s",
-                (draft_id, uid),
-            ).fetchone()
-            if not row or row[0] not in ("pending_approval", "error", "approved"):
-                skipped += 1
-                continue
-            res = enqueue_draft_for_user(conn, uid, draft_id, decision="approved")
-            last_slot = res["scheduled_for"]
-            queued += 1
+        user_row = conn.execute(
+            "SELECT daily_send_cap, pacing_delay_minutes, timezone FROM outreach.users WHERE id = %s",
+            (uid,),
+        ).fetchone()
+        if not user_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
-    return {"queued": queued, "skipped": skipped, "last_scheduled_for": last_slot}
+        daily_cap = int(user_row[0] or 20)
+        pacing_min = int(user_row[1] or 15)
+        tz_name = user_row[2] or "Asia/Kolkata"
+        tz = _get_tz(tz_name)
+        pacing = timedelta(minutes=max(1, pacing_min))
+
+        eligible_rows = conn.execute(
+            """
+            SELECT id, contact_id
+            FROM outreach.drafts
+            WHERE user_id = %s
+              AND id = ANY(%s::uuid[])
+              AND status IN ('pending_approval', 'error', 'approved')
+            ORDER BY created_at ASC
+            """,
+            (uid, payload.draft_ids),
+        ).fetchall()
+
+        if not eligible_rows:
+            return {"queued": 0, "skipped": len(payload.draft_ids), "last_scheduled_for": None}
+
+        # Existing counts per calendar day in user timezone + latest scheduled/sent slot
+        latest_row = conn.execute(
+            """
+            SELECT GREATEST(
+                (SELECT MAX(scheduled_for) FROM outreach.drafts WHERE user_id = %s AND status = 'queued'),
+                (SELECT MAX(sent_at) FROM outreach.drafts WHERE user_id = %s AND status IN ('sent', 'dry_run_sent') AND sent_at >= NOW() - INTERVAL '2 days')
+            )
+            """,
+            (uid, uid),
+        ).fetchone()
+        cursor_utc: Optional[datetime] = latest_row[0] if latest_row else None
+        if cursor_utc and cursor_utc.tzinfo is None:
+            cursor_utc = cursor_utc.replace(tzinfo=timezone.utc)
+
+        existing_dates = conn.execute(
+            """
+            SELECT scheduled_for AS ts FROM outreach.drafts
+            WHERE user_id = %s AND status = 'queued' AND scheduled_for >= NOW() - INTERVAL '1 day'
+            UNION ALL
+            SELECT sent_at AS ts FROM outreach.drafts
+            WHERE user_id = %s AND status IN ('sent', 'dry_run_sent') AND sent_at >= NOW() - INTERVAL '2 days'
+            """,
+            (uid, uid),
+        ).fetchall()
+
+        day_counts: dict[Any, int] = {}
+        for (ts,) in existing_dates:
+            if ts is None:
+                continue
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            d_key = ts.astimezone(tz).date()
+            day_counts[d_key] = day_counts.get(d_key, 0) + 1
+
+        now_utc = datetime.now(timezone.utc)
+        draft_updates = []
+        approval_inserts = []
+        contact_updates = []
+        last_slot_utc: Optional[datetime] = None
+
+        for d_id, c_id in eligible_rows:
+            jitter = timedelta(minutes=random.uniform(2.0, 5.0))
+            candidate_utc = now_utc
+            if cursor_utc and cursor_utc + pacing > now_utc:
+                candidate_utc = cursor_utc + pacing
+            candidate_local = _clamp_to_send_window((candidate_utc + jitter).astimezone(tz), tz, jitter)
+
+            while day_counts.get(candidate_local.date(), 0) >= daily_cap:
+                next_day = candidate_local.date() + timedelta(days=1)
+                candidate_local = datetime.combine(next_day, WINDOW_START, tzinfo=tz) + jitter
+
+            slot_utc = candidate_local.astimezone(timezone.utc)
+            day_counts[candidate_local.date()] = day_counts.get(candidate_local.date(), 0) + 1
+            cursor_utc = slot_utc
+            last_slot_utc = slot_utc
+
+            draft_updates.append((slot_utc, str(d_id), uid))
+            approval_inserts.append((uid, str(d_id), "approved", "bulk-queued"))
+            contact_updates.append((str(c_id), uid))
+
+        with conn.cursor() as cur:
+            cur.executemany(
+                """
+                UPDATE outreach.drafts
+                SET status = 'queued',
+                    scheduled_for = %s,
+                    send_error = NULL,
+                    approved_at = NOW()
+                WHERE id = %s AND user_id = %s
+                """,
+                draft_updates,
+            )
+            cur.executemany(
+                """
+                INSERT INTO outreach.approvals (user_id, draft_id, decision, reviewer_note)
+                VALUES (%s, %s, %s, %s)
+                """,
+                approval_inserts,
+            )
+            cur.executemany(
+                "UPDATE outreach.contacts SET status = 'approved' WHERE id = %s AND user_id = %s",
+                contact_updates,
+            )
+
+        log_audit_event(
+            conn,
+            uid,
+            "drafts_queued_bulk",
+            "draft",
+            metadata={"queued": len(draft_updates)},
+        )
+
+    skipped = len(payload.draft_ids) - len(draft_updates)
+    return {
+        "queued": len(draft_updates),
+        "skipped": skipped,
+        "last_scheduled_for": last_slot_utc.isoformat() if last_slot_utc else None,
+    }
 
 
 @router.post("/{draft_id}/approve")

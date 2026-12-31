@@ -15,7 +15,7 @@ router = APIRouter(prefix="/api/drafts", tags=["drafts"])
 
 
 class GenerateDraftsRequest(BaseModel):
-    contact_ids: List[str] = Field(..., min_length=1, max_length=50)
+    contact_ids: List[str] = Field(..., min_length=1, max_length=1000)
     draft_type: Literal["initial_outreach", "follow_up"] = "initial_outreach"
 
 
@@ -55,7 +55,7 @@ def list_drafts(
             LEFT JOIN outreach.resumes r ON r.id = d.resume_id
             WHERE {' AND '.join(clauses)}
             ORDER BY (d.status = 'queued') DESC, d.scheduled_for ASC NULLS LAST, d.created_at DESC
-            LIMIT 200
+            LIMIT 1000
             """,
             tuple(params),
         ).fetchall()
@@ -165,78 +165,99 @@ def generate_drafts(
             (current_user["id"], payload.contact_ids),
         ).fetchall()
 
-    created = 0
+    draft_rows_to_insert = []
+    contact_updates = []
     skipped = 0
 
+    for c in contact_rows:
+        contact_id = str(c[0])
+        if c[8]:  # opted_out
+            skipped += 1
+            continue
+
+        contact = {
+            "email": c[1],
+            "name": c[2],
+            "company": c[3],
+            "role": c[4],
+            "custom_hook": c[5],
+            "notes": c[6],
+        }
+
+        chosen_tag = c[7]
+        model_used = "manual-tag"
+        has_context = bool(
+            (contact["role"] or "").strip()
+            or (contact["notes"] or "").strip()
+            or (contact["custom_hook"] or "").strip()
+        )
+
+        if not chosen_tag and resumes:
+            if len(resumes) == 1 or not has_context:
+                default_r = next((r for r in resumes if r["is_default"]), resumes[0])
+                chosen_tag = default_r["category_tag"]
+                model_used = "default-resume"
+            else:
+                chosen_tag, model_used = select_resume_tag(
+                    user_id=current_user["id"],
+                    role=contact["role"] or "",
+                    company=contact["company"] or "",
+                    notes=f"{contact['custom_hook'] or ''} {contact['notes'] or ''}",
+                    resumes=resumes,
+                )
+
+        matched_resume = next(
+            (r for r in resumes if r["category_tag"] == chosen_tag),
+            resumes[0] if resumes else None,
+        )
+
+        subject, body = render_grounded_template(subject_tpl, body_tpl, contact)
+        idem_raw = f"{current_user['id']}:{contact_id}:{payload.draft_type}:{hashlib.sha256(body.encode()).hexdigest()[:12]}"
+        idempotency_key = hashlib.sha256(idem_raw.encode()).hexdigest()
+
+        draft_rows_to_insert.append(
+            (
+                current_user["id"],
+                contact_id,
+                matched_resume["id"] if matched_resume else None,
+                matched_resume["version"] if matched_resume else None,
+                payload.draft_type,
+                contact["email"],
+                subject,
+                body,
+                idempotency_key,
+                model_used,
+            )
+        )
+        contact_updates.append(
+            (
+                matched_resume["category_tag"] if matched_resume else chosen_tag,
+                matched_resume["id"] if matched_resume else None,
+                contact_id,
+                current_user["id"],
+            )
+        )
+
+    created = 0
     with get_conn() as conn:
-        for c in contact_rows:
-            contact_id = str(c[0])
-            if c[8]:  # opted_out
-                skipped += 1
-                continue
+        if draft_rows_to_insert:
+            before_count = conn.execute(
+                "SELECT COUNT(*) FROM outreach.drafts WHERE user_id = %s",
+                (current_user["id"],),
+            ).fetchone()[0]
 
-            contact = {
-                "email": c[1],
-                "name": c[2],
-                "company": c[3],
-                "role": c[4],
-                "custom_hook": c[5],
-                "notes": c[6],
-            }
-
-            chosen_tag = c[7]
-            model_used = "manual-tag"
-            has_context = bool((contact["role"] or "").strip() or (contact["notes"] or "").strip() or (contact["custom_hook"] or "").strip())
-
-            if not chosen_tag and resumes:
-                if len(resumes) == 1 or not has_context:
-                    default_r = next((r for r in resumes if r["is_default"]), resumes[0])
-                    chosen_tag = default_r["category_tag"]
-                    model_used = "default-resume"
-                else:
-                    chosen_tag, model_used = select_resume_tag(
-                        user_id=current_user["id"],
-                        role=contact["role"] or "",
-                        company=contact["company"] or "",
-                        notes=f"{contact['custom_hook'] or ''} {contact['notes'] or ''}",
-                        resumes=resumes,
-                    )
-
-            matched_resume = next(
-                (r for r in resumes if r["category_tag"] == chosen_tag),
-                resumes[0] if resumes else None,
-            )
-
-            subject, body = render_grounded_template(subject_tpl, body_tpl, contact)
-            idem_raw = f"{current_user['id']}:{contact_id}:{payload.draft_type}:{hashlib.sha256(body.encode()).hexdigest()[:12]}"
-            idempotency_key = hashlib.sha256(idem_raw.encode()).hexdigest()
-
-            cur = conn.execute(
-                """
-                INSERT INTO outreach.drafts
-                    (user_id, contact_id, resume_id, resume_version, draft_type,
-                     recipient_email, subject, body_text, idempotency_key, status, model_used)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending_approval', %s)
-                ON CONFLICT (idempotency_key) DO NOTHING
-                RETURNING id
-                """,
-                (
-                    current_user["id"],
-                    contact_id,
-                    matched_resume["id"] if matched_resume else None,
-                    matched_resume["version"] if matched_resume else None,
-                    payload.draft_type,
-                    contact["email"],
-                    subject,
-                    body,
-                    idempotency_key,
-                    model_used,
-                ),
-            )
-            inserted = cur.fetchone()
-            if inserted:
-                created += 1
-                conn.execute(
+            with conn.cursor() as cur:
+                cur.executemany(
+                    """
+                    INSERT INTO outreach.drafts
+                        (user_id, contact_id, resume_id, resume_version, draft_type,
+                         recipient_email, subject, body_text, idempotency_key, status, model_used)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending_approval', %s)
+                    ON CONFLICT (idempotency_key) DO NOTHING
+                    """,
+                    draft_rows_to_insert,
+                )
+                cur.executemany(
                     """
                     UPDATE outreach.contacts
                     SET selected_resume_tag = %s,
@@ -244,24 +265,23 @@ def generate_drafts(
                         status = CASE WHEN status = 'new' THEN 'drafted' ELSE status END
                     WHERE id = %s AND user_id = %s
                     """,
-                    (
-                        matched_resume["category_tag"] if matched_resume else chosen_tag,
-                        matched_resume["id"] if matched_resume else None,
-                        contact_id,
-                        current_user["id"],
-                    ),
+                    contact_updates,
                 )
-                log_audit_event(
-                    conn,
-                    current_user["id"],
-                    "draft_created",
-                    "draft",
-                    str(inserted[0]),
-                    model_used=model_used,
-                    metadata={"contact_id": contact_id, "resume_tag": chosen_tag},
-                )
-            else:
-                skipped += 1
+
+            after_count = conn.execute(
+                "SELECT COUNT(*) FROM outreach.drafts WHERE user_id = %s",
+                (current_user["id"],),
+            ).fetchone()[0]
+            created = int(after_count) - int(before_count)
+            skipped += len(draft_rows_to_insert) - created
+
+            log_audit_event(
+                conn,
+                current_user["id"],
+                "drafts_generated_bulk",
+                "draft",
+                metadata={"created": created, "skipped": skipped},
+            )
 
     return {"created": created, "skipped": skipped}
 

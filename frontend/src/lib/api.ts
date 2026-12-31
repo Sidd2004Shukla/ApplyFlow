@@ -51,7 +51,11 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     let msg = `Request failed (${res.status})`;
     try {
       const data = await res.json();
-      if (typeof data?.detail === "string") msg = data.detail;
+      if (typeof data?.detail === "string") {
+        msg = data.detail;
+      } else if (Array.isArray(data?.detail) && data.detail[0]?.msg) {
+        msg = data.detail[0].msg;
+      }
     } catch {
       // ignore json parse failure
     }
@@ -133,7 +137,11 @@ export const api = {
       let msg = `Upload failed (${res.status})`;
       try {
         const data = await res.json();
-        if (typeof data?.detail === "string") msg = data.detail;
+        if (typeof data?.detail === "string") {
+        msg = data.detail;
+      } else if (Array.isArray(data?.detail) && data.detail[0]?.msg) {
+        msg = data.detail[0].msg;
+      }
       } catch {
         // ignore
       }
@@ -194,7 +202,11 @@ export const api = {
       let msg = `Parse failed (${res.status})`;
       try {
         const data = await res.json();
-        if (typeof data?.detail === "string") msg = data.detail;
+        if (typeof data?.detail === "string") {
+        msg = data.detail;
+      } else if (Array.isArray(data?.detail) && data.detail[0]?.msg) {
+        msg = data.detail[0].msg;
+      }
       } catch {
         // ignore
       }
